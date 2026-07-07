@@ -118,15 +118,16 @@ def checkout():
 # ─────────────────────────────────────────────
 # ROTA 1b: Processa PDF da Notificação de Autuação
 # ─────────────────────────────────────────────
-@app.route("/processar-pdf", methods=["POST"])
+@app.route("/extrair-pdf", methods=["POST"])
+@app.route("/processar-pdf", methods=["POST"])  # alias legado
 def processar_pdf():
     """Extrai dados da Notificação de Autuação (PDF) do DETRAN."""
     if "pdf" not in request.files:
-        return jsonify({"erro": "Nenhum arquivo enviado"}), 400
+        return jsonify({"sucesso": False, "erro": "Nenhum arquivo enviado"}), 400
 
     arquivo = request.files["pdf"]
     if not arquivo.filename.lower().endswith(".pdf"):
-        return jsonify({"erro": "Arquivo deve ser PDF"}), 400
+        return jsonify({"sucesso": False, "erro": "Arquivo deve ser PDF"}), 400
 
     try:
         import pdfplumber
@@ -140,18 +141,18 @@ def processar_pdf():
                 texto += (page.extract_text() or "") + "\n"
 
         if not texto.strip():
-            return jsonify({"erro": "Não foi possível extrair texto do PDF"}), 422
+            return jsonify({"sucesso": False, "erro": "Não foi possível extrair texto do PDF"}), 422
 
         dados = extrair_dados_notificacao(texto)
         log.info(f"PDF processado: {dados}")
-        return jsonify(dados)
+        return jsonify({"sucesso": True, "dados": dados})
 
     except ImportError:
         log.error("pdfplumber não instalado")
-        return jsonify({"erro": "Biblioteca PDF não disponível"}), 500
+        return jsonify({"sucesso": False, "erro": "Biblioteca PDF não disponível"}), 500
     except Exception as e:
         log.error(f"Erro ao processar PDF: {e}", exc_info=True)
-        return jsonify({"erro": "Erro ao processar PDF"}), 500
+        return jsonify({"sucesso": False, "erro": "Erro ao processar PDF"}), 500
 
 
 def extrair_dados_notificacao(texto: str) -> dict:
@@ -184,7 +185,7 @@ def extrair_dados_notificacao(texto: str) -> dict:
             dia, mes, ano = partes
             if len(ano) == 2:
                 ano = "20" + ano
-            dados["data"] = f"{ano}-{mes.zfill(2)}-{dia.zfill(2)}"
+            dados["data_infracao"] = f"{ano}-{mes.zfill(2)}-{dia.zfill(2)}"
 
     # Código da infração (5 dígitos)
     mapa_codigos = {
@@ -221,27 +222,48 @@ def extrair_dados_notificacao(texto: str) -> dict:
         dados["estado"] = m.group(1)
 
     # Dados técnicos do equipamento
-    m = re.search(r'(?:equipamento|fabricante|marca)[:\s]+([^\n]{5,80})', texto, re.IGNORECASE)
+    m = re.search(r'(?:n[oº°]\.?\s*(?:do\s+)?equipamento|equipamento\s+n[oº°]?)[:\s]+([A-Z0-9\-\/]{3,30})', texto, re.IGNORECASE)
+    if not m:
+        m = re.search(r'(?:equipamento|fabricante|marca)[:\s]+([^\n]{5,80})', texto, re.IGNORECASE)
     if m:
-        dados["equipamento"] = m.group(1).strip()
+        dados["num_equipamento"] = m.group(1).strip()
 
     m = re.search(r'(?:n[oº°]\.?\s*(?:de\s+)?s[eé]rie|serie\s+n[oº°]?)[:\s]+([A-Z0-9\-]{4,30})', texto, re.IGNORECASE)
     if m:
         dados["serie_equipamento"] = m.group(1).strip()
 
-    # Velocidades
+    # Velocidades (para infração de velocidade)
     m = re.search(r'(?:velocidade\s+(?:medida|aferida|registrada|real))[:\s]+(\d+)\s*km', texto, re.IGNORECASE)
     if m:
         dados["velocidade_medida"] = m.group(1)
+
+    m = re.search(r'(?:velocidade\s+(?:considerada|adotada))[:\s]+(\d+)\s*km', texto, re.IGNORECASE)
+    if m:
+        dados["velocidade_considerada"] = m.group(1)
 
     m = re.search(r'(?:velocidade\s+(?:regulamentada|m[aá]xima|permitida|limite))[:\s]+(\d+)\s*km', texto, re.IGNORECASE)
     if m:
         dados["velocidade_limite"] = m.group(1)
 
-    # Validade da aferição
+    # Local da infração
+    m = re.search(r'(?:local\s+(?:da\s+)?infra[çc][aã]o|endere[çc]o\s+(?:do\s+)?local)[:\s]+([^\n]{5,120})', texto, re.IGNORECASE)
+    if m:
+        dados["local_infracao"] = m.group(1).strip()
+
+    # Validade da aferição (para recurso de radar)
     m = re.search(r'(?:validade\s+(?:da\s+)?aferi[çc][aã]o|certif\w+\s+valid)[:\s]+(\d{1,2}/\d{1,2}/\d{2,4})', texto, re.IGNORECASE)
     if m:
         dados["validade_aferição"] = m.group(1)
+
+    # Prazo limite para recurso (30 dias após data da infração)
+    if "data_infracao" in dados:
+        try:
+            from datetime import datetime, timedelta
+            dt = datetime.strptime(dados["data_infracao"], "%Y-%m-%d")
+            prazo = dt + timedelta(days=30)
+            dados["data_limite_recurso"] = prazo.strftime("%d/%m/%Y")
+        except Exception:
+            pass
 
     return dados
 
