@@ -4,3 +4,4 @@ python-docx==1.1.2
 sib-api-v3-sdk==7.6.0
 python-dotenv==1.0.1
 gunicorn==22.0.0
+pdfplumber==0.11.4
