@@ -2,10 +2,12 @@
 app.py — Backend CancelarMulta.com.br
 Fluxo: Formulário → Mercado Pago → Webhook → Gera Recurso → Envia E-mail
 
-Dependências: pip install flask mercadopago python-docx sib-api-v3-sdk python-dotenv
+Dependências: pip install flask mercadopago python-docx sib-api-v3-sdk python-dotenv pdfplumber
 """
 
 import os
+import re
+import io
 import json
 import hmac
 import hashlib
@@ -29,17 +31,16 @@ log = logging.getLogger(__name__)
 # ─────────────────────────────────────────────
 # Configuração via variáveis de ambiente (.env)
 # ─────────────────────────────────────────────
-MP_ACCESS_TOKEN   = os.environ["MP_ACCESS_TOKEN"]       # Token Mercado Pago
-MP_WEBHOOK_SECRET = os.environ.get("MP_WEBHOOK_SECRET", "")  # Segredo do webhook (opcional mas recomendado)
-BREVO_API_KEY     = os.environ["BREVO_API_KEY"]         # Chave API Brevo (e-mail)
-EMAIL_REMETENTE   = os.environ.get("EMAIL_REMETENTE", "noreply@cancelarmulta.com.br")
-NOME_REMETENTE    = os.environ.get("NOME_REMETENTE", "CancelarMulta")
-BASE_URL          = os.environ.get("BASE_URL", "https://cancelarmulta.com.br")
+MP_ACCESS_TOKEN = os.environ["MP_ACCESS_TOKEN"]
+MP_WEBHOOK_SECRET = os.environ.get("MP_WEBHOOK_SECRET", "")
+BREVO_API_KEY = os.environ["BREVO_API_KEY"]
+EMAIL_REMETENTE = os.environ.get("EMAIL_REMETENTE", "noreply@cancelarmulta.com.br")
+NOME_REMETENTE = os.environ.get("NOME_REMETENTE", "CancelarMulta")
+BASE_URL = os.environ.get("BASE_URL", "https://cancelarmulta.com.br")
 
-# Tabela de preços por tipo de infração
 PRECOS = {
-    "bafometro": 99.90,   # Infração mais complexa — preço diferenciado
-    "default":   49.00,   # Todas as demais infrações
+    "bafometro": 99.90,
+    "default": 49.00,
 }
 
 def preco_para(infracao: str) -> float:
@@ -53,17 +54,21 @@ sdk = mercadopago.SDK(MP_ACCESS_TOKEN)
 @app.route("/checkout", methods=["POST"])
 def checkout():
     dados = {
-        "nome":          request.form.get("nome", "").strip(),
-        "email":         request.form.get("email", "").strip().lower(),
-        "cpf":           request.form.get("cpf", "").strip(),
-        "auto":          request.form.get("auto", "").strip(),
-        "placa":         request.form.get("placa", "").strip().upper(),
+        "nome": request.form.get("nome", "").strip(),
+        "email": request.form.get("email", "").strip().lower(),
+        "cpf": request.form.get("cpf", "").strip(),
+        "auto": request.form.get("auto", "").strip(),
+        "placa": request.form.get("placa", "").strip().upper(),
         "data_infracao": request.form.get("data", "").strip(),
-        "estado":        request.form.get("estado", "").strip().upper(),
-        "infracao":      request.form.get("infracao", "outro").strip(),
+        "estado": request.form.get("estado", "").strip().upper(),
+        "infracao": request.form.get("infracao", "outro").strip(),
+        "descricao_extra": request.form.get("descricao_extra", "").strip(),
+        "equipamento": request.form.get("equipamento", "").strip(),
+        "serie_equipamento": request.form.get("serie_equipamento", "").strip(),
+        "velocidade_medida": request.form.get("velocidade_medida", "").strip(),
+        "velocidade_limite": request.form.get("velocidade_limite", "").strip(),
     }
 
-    # Validação básica
     campos_obrigatorios = ["nome", "email", "auto", "placa", "estado"]
     for campo in campos_obrigatorios:
         if not dados.get(campo):
@@ -71,11 +76,9 @@ def checkout():
 
     log.info(f"Novo pedido: auto={dados['auto']} placa={dados['placa']} email={dados['email']}")
 
-    # Determina preço conforme tipo de infração
     preco = preco_para(dados["infracao"])
     label_tipo = "Bafômetro" if dados["infracao"] == "bafometro" else "Multa de Trânsito"
 
-    # Criar preferência de pagamento no Mercado Pago
     preference_data = {
         "items": [
             {
@@ -89,13 +92,13 @@ def checkout():
             "name": dados["nome"],
             "email": dados["email"],
         },
-        "metadata": dados,  # Guarda os dados para usar no webhook
+        "metadata": dados,
         "back_urls": {
             "success": f"{BASE_URL}/obrigado",
             "failure": f"{BASE_URL}/?erro=pagamento",
             "pending": f"{BASE_URL}/aguardando",
         },
-        "auto_approve": False,
+        "auto_return": "approved",
         "notification_url": f"{BASE_URL}/webhook/mercadopago",
         "statement_descriptor": "CANCELARMULTA",
         "expires": False,
@@ -112,20 +115,149 @@ def checkout():
 
     return redirect(init_point)
 
+# ─────────────────────────────────────────────
+# ROTA 1b: Processa PDF da Notificação de Autuação
+# ─────────────────────────────────────────────
+@app.route("/processar-pdf", methods=["POST"])
+def processar_pdf():
+    """Extrai dados da Notificação de Autuação (PDF) do DETRAN."""
+    if "pdf" not in request.files:
+        return jsonify({"erro": "Nenhum arquivo enviado"}), 400
+
+    arquivo = request.files["pdf"]
+    if not arquivo.filename.lower().endswith(".pdf"):
+        return jsonify({"erro": "Arquivo deve ser PDF"}), 400
+
+    try:
+        import pdfplumber
+
+        pdf_bytes = arquivo.read()
+        pdf_io = io.BytesIO(pdf_bytes)
+
+        texto = ""
+        with pdfplumber.open(pdf_io) as pdf:
+            for page in pdf.pages:
+                texto += (page.extract_text() or "") + "\n"
+
+        if not texto.strip():
+            return jsonify({"erro": "Não foi possível extrair texto do PDF"}), 422
+
+        dados = extrair_dados_notificacao(texto)
+        log.info(f"PDF processado: {dados}")
+        return jsonify(dados)
+
+    except ImportError:
+        log.error("pdfplumber não instalado")
+        return jsonify({"erro": "Biblioteca PDF não disponível"}), 500
+    except Exception as e:
+        log.error(f"Erro ao processar PDF: {e}", exc_info=True)
+        return jsonify({"erro": "Erro ao processar PDF"}), 500
+
+
+def extrair_dados_notificacao(texto: str) -> dict:
+    """Extrai campos estruturados de uma Notificação de Autuação do DETRAN."""
+    dados = {}
+
+    # Auto de infração
+    m = re.search(r'(?:auto(?:\s+de\s+infra[çc][aã]o)?|n[oº°]\.?\s*(?:do\s+)?auto)[:\s]+([A-Z]?\d{6,12})', texto, re.IGNORECASE)
+    if not m:
+        m = re.search(r'\b([A-Z]{1,2}\d{8,10})\b', texto)
+    if m:
+        dados["auto"] = m.group(1).strip()
+
+    # Placa — Mercosul (ABC1D23) ou antigo (ABC-1234 / ABC1234)
+    m = re.search(r'\b([A-Z]{3}[-\s]?\d[A-Z0-9]\d{2})\b', texto)
+    if m:
+        dados["placa"] = re.sub(r'[-\s]', '', m.group(1))
+
+    # Data da infração
+    m = re.search(
+        r'(?:data\s+(?:da\s+)?infra[çc][aã]o|data\s+hora)[:\s]+(\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4})',
+        texto, re.IGNORECASE
+    )
+    if not m:
+        m = re.search(r'(?:data)[:\s]+(\d{2}/\d{2}/\d{4})', texto, re.IGNORECASE)
+    if m:
+        raw = m.group(1)
+        partes = re.split(r'[/\-]', raw)
+        if len(partes) == 3:
+            dia, mes, ano = partes
+            if len(ano) == 2:
+                ano = "20" + ano
+            dados["data"] = f"{ano}-{mes.zfill(2)}-{dia.zfill(2)}"
+
+    # Código da infração (5 dígitos)
+    mapa_codigos = {
+        "74550": "velocidade_20_50",
+        "74630": "velocidade_ate_20",
+        "74720": "velocidade_acima_50",
+        "55411": "celular",
+        "60501": "sinal",
+        "55250": "estacionamento",
+        "51851": "cnh_vencida",
+        "60402": "ultrapassagem",
+        "51571": "bafometro",
+    }
+    m = re.search(r'(?:c[oó]digo|enquadramento)[:\s]+(\d{5})', texto, re.IGNORECASE)
+    if not m:
+        for cod in mapa_codigos:
+            if cod in texto:
+                dados["codigo_infracao"] = cod
+                dados["infracao"] = mapa_codigos[cod]
+                break
+    if m:
+        cod = m.group(1)
+        dados["codigo_infracao"] = cod
+        dados["infracao"] = mapa_codigos.get(cod, "outro")
+
+    # Estado (DETRAN)
+    m = re.search(r'\bDETRAN[/\-]?([A-Z]{2})\b', texto)
+    if not m:
+        m = re.search(
+            r'\b(SP|RJ|MG|RS|PR|SC|BA|GO|PE|CE|AM|PA|MA|ES|RN|AL|PB|MT|MS|RO|SE|AC|AP|RR|TO|DF|PI)\b',
+            texto
+        )
+    if m:
+        dados["estado"] = m.group(1)
+
+    # Dados técnicos do equipamento
+    m = re.search(r'(?:equipamento|fabricante|marca)[:\s]+([^\n]{5,80})', texto, re.IGNORECASE)
+    if m:
+        dados["equipamento"] = m.group(1).strip()
+
+    m = re.search(r'(?:n[oº°]\.?\s*(?:de\s+)?s[eé]rie|serie\s+n[oº°]?)[:\s]+([A-Z0-9\-]{4,30})', texto, re.IGNORECASE)
+    if m:
+        dados["serie_equipamento"] = m.group(1).strip()
+
+    # Velocidades
+    m = re.search(r'(?:velocidade\s+(?:medida|aferida|registrada|real))[:\s]+(\d+)\s*km', texto, re.IGNORECASE)
+    if m:
+        dados["velocidade_medida"] = m.group(1)
+
+    m = re.search(r'(?:velocidade\s+(?:regulamentada|m[aá]xima|permitida|limite))[:\s]+(\d+)\s*km', texto, re.IGNORECASE)
+    if m:
+        dados["velocidade_limite"] = m.group(1)
+
+    # Validade da aferição
+    m = re.search(r'(?:validade\s+(?:da\s+)?aferi[çc][aã]o|certif\w+\s+valid)[:\s]+(\d{1,2}/\d{1,2}/\d{2,4})', texto, re.IGNORECASE)
+    if m:
+        dados["validade_aferição"] = m.group(1)
+
+    return dados
+
 
 # ─────────────────────────────────────────────
 # ROTA 2: Webhook do Mercado Pago
 # ─────────────────────────────────────────────
 @app.route("/webhook/mercadopago", methods=["POST"])
 def webhook_mp():
-    # Verificação de assinatura (se configurada)
     if MP_WEBHOOK_SECRET:
         sig_header = request.headers.get("x-signature", "")
-        sig_id     = request.headers.get("x-request-id", "")
+        sig_id = request.headers.get("x-request-id", "")
         try:
-            parts  = dict(p.split("=", 1) for p in sig_header.split(","))
-            ts     = parts.get("ts", "")
-            v1     = parts.get("v1", "")
+            parts = dict(p.split("=", 1) for p in sig_header.split(","))
+            ts = parts.get("ts", "")
+            v1 = parts.get("v1", "")
             manifest = f"id:{sig_id};request-id:{sig_id};ts:{ts};"
             expected = hmac.new(MP_WEBHOOK_SECRET.encode(), manifest.encode(), hashlib.sha256).hexdigest()
             if not hmac.compare_digest(expected, v1):
@@ -137,7 +269,6 @@ def webhook_mp():
     payload = request.get_json(silent=True) or {}
     log.info(f"Webhook recebido: {payload.get('type')} id={payload.get('data', {}).get('id')}")
 
-    # Só processar pagamentos aprovados
     if payload.get("type") != "payment":
         return jsonify({"ok": True}), 200
 
@@ -145,28 +276,24 @@ def webhook_mp():
     if not payment_id:
         return jsonify({"ok": True}), 200
 
-    # Buscar detalhes do pagamento
     payment_result = sdk.payment().get(payment_id)
     if payment_result["status"] != 200:
         log.error(f"Erro ao buscar pagamento {payment_id}")
         return jsonify({"erro": "Pagamento não encontrado"}), 404
 
     payment = payment_result["response"]
-    status  = payment.get("status")
+    status = payment.get("status")
 
     log.info(f"Pagamento {payment_id}: status={status}")
 
     if status != "approved":
-        # Pagamento pendente ou recusado — não processa
         return jsonify({"ok": True}), 200
 
-    # Recupera os dados do cliente da metadata
     dados = payment.get("metadata", {})
     if not dados or not dados.get("email"):
         log.error(f"Metadata vazia para pagamento {payment_id}")
         return jsonify({"erro": "Dados do cliente ausentes"}), 400
 
-    # Gera o recurso Word
     try:
         docx_bytes = gerar_recurso(dados)
         log.info(f"Recurso gerado para auto={dados.get('auto')} ({len(docx_bytes)} bytes)")
@@ -174,7 +301,6 @@ def webhook_mp():
         log.error(f"Erro ao gerar recurso: {e}", exc_info=True)
         return jsonify({"erro": "Erro ao gerar recurso"}), 500
 
-    # Envia por e-mail
     try:
         enviar_recurso_email(
             destinatario_email=dados["email"],
@@ -186,13 +312,12 @@ def webhook_mp():
         log.info(f"E-mail enviado para {dados['email']}")
     except Exception as e:
         log.error(f"Erro ao enviar e-mail: {e}", exc_info=True)
-        # Não retorna erro — pagamento já foi aprovado. Log para retry manual.
 
     return jsonify({"ok": True}), 200
 
 
 # ─────────────────────────────────────────────
-# Envio de e-mail via Brevo (ex-Sendinblue)
+# Envio de e-mail via Brevo
 # ─────────────────────────────────────────────
 def enviar_recurso_email(destinatario_email, destinatario_nome, auto, placa, docx_bytes):
     import base64
@@ -205,43 +330,43 @@ def enviar_recurso_email(destinatario_email, destinatario_nome, auto, placa, doc
     conteudo_b64 = base64.b64encode(docx_bytes).decode("utf-8")
 
     html_body = f"""
-    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-      <div style="background: #0F1A0F; padding: 24px 32px;">
-        <h1 style="color: #fff; margin: 0; font-size: 22px;">CancelarMulta</h1>
-      </div>
-      <div style="padding: 32px; background: #fff; border: 1px solid #E2E0D8;">
-        <h2 style="color: #1A1A18; font-size: 18px;">Olá, {destinatario_nome.split()[0]}!</h2>
-        <p style="color: #5F5E5A; line-height: 1.7;">
-          Seu recurso administrativo está pronto e segue em anexo neste e-mail.
-        </p>
-        <div style="background: #F9F9F8; border-left: 4px solid #0F1A0F; padding: 16px 20px; margin: 20px 0; border-radius: 4px;">
-          <strong>Auto de infração:</strong> {auto}<br>
-          <strong>Placa:</strong> {placa.upper()}
-        </div>
-        <h3 style="color: #1A1A18; font-size: 15px;">O que fazer agora?</h3>
-        <ol style="color: #5F5E5A; line-height: 2;">
-          <li>Abra o arquivo <strong>{nome_arquivo}</strong> (anexo deste e-mail)</li>
-          <li>Leia o recurso e confira seus dados</li>
-          <li>Imprima e assine o documento</li>
-          <li>Protocole no DETRAN do seu estado (presencialmente ou pelo portal online)</li>
-        </ol>
-        <p style="color: #5F5E5A; font-size: 13px;">
-          ⚠️ <strong>Atenção:</strong> Você tem 30 dias da data de notificação para protocolar o recurso.
-          Não pague a multa antes de protocolar — o pagamento implica reconhecimento da infração.
-        </p>
-        <div style="text-align: center; margin-top: 28px;">
-          <a href="https://cancelarmulta.com.br" style="background: #0F1A0F; color: #fff;
-            padding: 12px 28px; border-radius: 6px; text-decoration: none; font-weight: bold;">
-            Voltar ao site
-          </a>
-        </div>
-      </div>
-      <div style="padding: 16px 32px; background: #F9F9F8; text-align: center;
-        border: 1px solid #E2E0D8; border-top: none; font-size: 12px; color: #9B9A94;">
-        CancelarMulta.com.br · Não somos escritório de advocacia · Não garantimos o resultado do recurso
-      </div>
+<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+  <div style="background: #0F1A0F; padding: 24px 32px;">
+    <h1 style="color: #fff; margin: 0; font-size: 22px;">CancelarMulta</h1>
+  </div>
+  <div style="padding: 32px; background: #fff; border: 1px solid #E2E0D8;">
+    <h2 style="color: #1A1A18; font-size: 18px;">Olá, {destinatario_nome.split()[0]}!</h2>
+    <p style="color: #5F5E5A; line-height: 1.7;">
+      Seu recurso administrativo está pronto e segue em anexo neste e-mail.
+    </p>
+    <div style="background: #F9F9F8; border-left: 4px solid #0F1A0F; padding: 16px 20px; margin: 20px 0; border-radius: 4px;">
+      <strong>Auto de infração:</strong> {auto}<br>
+      <strong>Placa:</strong> {placa.upper()}
     </div>
-    """
+    <h3 style="color: #1A1A18; font-size: 15px;">O que fazer agora?</h3>
+    <ol style="color: #5F5E5A; line-height: 2;">
+      <li>Abra o arquivo <strong>{nome_arquivo}</strong> (anexo deste e-mail)</li>
+      <li>Leia o recurso e confira seus dados</li>
+      <li>Imprima e assine o documento</li>
+      <li>Protocole no DETRAN do seu estado (presencialmente ou pelo portal online)</li>
+    </ol>
+    <p style="color: #5F5E5A; font-size: 13px;">
+      ⚠️ <strong>Atenção:</strong> Você tem 30 dias da data de notificação para protocolar o recurso.
+      Não pague a multa antes de protocolar — o pagamento implica reconhecimento da infração.
+    </p>
+    <div style="text-align: center; margin-top: 28px;">
+      <a href="https://cancelarmulta.com.br" style="background: #0F1A0F; color: #fff;
+         padding: 12px 28px; border-radius: 6px; text-decoration: none; font-weight: bold;">
+        Voltar ao site
+      </a>
+    </div>
+  </div>
+  <div style="padding: 16px 32px; background: #F9F9F8; text-align: center;
+       border: 1px solid #E2E0D8; border-top: none; font-size: 12px; color: #9B9A94;">
+    CancelarMulta.com.br · Não somos escritório de advocacia · Não garantimos o resultado do recurso
+  </div>
+</div>
+"""
 
     send_smtp_email = sib_api_v3_sdk.SendSmtpEmail(
         to=[{"email": destinatario_email, "name": destinatario_nome}],
@@ -272,7 +397,6 @@ TEMPLATE_OBRIGADO = """
            align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
     .card { background: #fff; border: 1px solid #E2E0D8; border-radius: 12px;
             padding: 48px 40px; max-width: 480px; text-align: center; }
-    .icon { font-size: 52px; margin-bottom: 16px; }
     h1 { font-size: 24px; color: #1A1A18; margin-bottom: 8px; }
     p { color: #5F5E5A; line-height: 1.7; margin-bottom: 20px; }
     a { display: inline-block; background: #0F1A0F; color: #fff;
@@ -281,7 +405,7 @@ TEMPLATE_OBRIGADO = """
 </head>
 <body>
   <div class="card">
-    <div class="icon">✅</div>
+    <div style="font-size:52px;margin-bottom:16px">✅</div>
     <h1>Pagamento confirmado!</h1>
     <p>Seu recurso está sendo gerado e será enviado para o seu e-mail em até 30 minutos.</p>
     <p>Fique de olho na caixa de entrada (e no spam, por garantia).</p>
@@ -318,16 +442,13 @@ TEMPLATE_AGUARDANDO = """
 </html>
 """
 
-
 @app.route("/obrigado")
 def obrigado():
     return render_template_string(TEMPLATE_OBRIGADO)
 
-
 @app.route("/aguardando")
 def aguardando():
     return render_template_string(TEMPLATE_AGUARDANDO)
-
 
 # ─────────────────────────────────────────────
 # Health check
@@ -335,7 +456,6 @@ def aguardando():
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "ts": datetime.utcnow().isoformat()})
-
 
 # ─────────────────────────────────────────────
 # Inicialização
