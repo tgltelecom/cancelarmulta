@@ -29,6 +29,22 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────
+# CORS — permite que cancelarmulta.com.br chame a API
+# ─────────────────────────────────────────────
+@app.after_request
+def add_cors(response):
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    return response
+
+@app.route("/extrair-pdf", methods=["OPTIONS"])
+@app.route("/processar-pdf", methods=["OPTIONS"])
+@app.route("/checkout", methods=["OPTIONS"])
+def cors_preflight():
+    return "", 204
+
+# ─────────────────────────────────────────────
 # Configuração via variáveis de ambiente (.env)
 # ─────────────────────────────────────────────
 MP_ACCESS_TOKEN = os.environ["MP_ACCESS_TOKEN"]
