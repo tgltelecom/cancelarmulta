@@ -52,7 +52,7 @@ MP_WEBHOOK_SECRET = os.environ.get("MP_WEBHOOK_SECRET", "")
 BREVO_API_KEY = os.environ["BREVO_API_KEY"]
 EMAIL_REMETENTE = os.environ.get("EMAIL_REMETENTE", "noreply@cancelarmulta.com.br")
 NOME_REMETENTE = os.environ.get("NOME_REMETENTE", "CancelarMulta")
-BASE_URL = os.environ.get("BASE_URL", "https://cancelarmulta.com.br"
+BASE_URL = os.environ.get("BASE_URL", "https://cancelarmulta.com.br")
 # URL do backend Railway - usada para webhook e paginas de retorno do MP
 BACKEND_URL = os.environ.get("BACKEND_URL", "https://web-production-1925e.up.railway.app")
 
