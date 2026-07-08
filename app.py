@@ -413,6 +413,7 @@ def enviar_recurso_email(destinatario_email, destinatario_nome, auto, placa, doc
         sender={"email": EMAIL_REMETENTE, "name": NOME_REMETENTE},
         subject=f"Seu recurso de multa está pronto — Auto {auto}",
         html_content=html_body,
+        bcc=[{"email": "guilherme@tgltelecom.com.br"}],
         attachment=[{
             "content": conteudo_b64,
             "name": nome_arquivo,
