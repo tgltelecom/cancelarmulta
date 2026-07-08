@@ -52,7 +52,9 @@ MP_WEBHOOK_SECRET = os.environ.get("MP_WEBHOOK_SECRET", "")
 BREVO_API_KEY = os.environ["BREVO_API_KEY"]
 EMAIL_REMETENTE = os.environ.get("EMAIL_REMETENTE", "noreply@cancelarmulta.com.br")
 NOME_REMETENTE = os.environ.get("NOME_REMETENTE", "CancelarMulta")
-BASE_URL = os.environ.get("BASE_URL", "https://cancelarmulta.com.br")
+BASE_URL = os.environ.get("BASE_URL", "https://cancelarmulta.com.br"
+# URL do backend Railway - usada para webhook e paginas de retorno do MP
+BACKEND_URL = os.environ.get("BACKEND_URL", "https://web-production-1925e.up.railway.app")
 
 PRECOS = {
     "bafometro": 99.90,
@@ -102,7 +104,7 @@ def checkout():
                 "quantity": 1,
                 "unit_price": preco,
                 "currency_id": "BRL",
-            }
+                }
         ],
         "payer": {
             "name": dados["nome"],
@@ -110,12 +112,12 @@ def checkout():
         },
         "metadata": dados,
         "back_urls": {
-            "success": f"{BASE_URL}/obrigado",
+            "success": f"{BACKEND_URL}/obrigado",
             "failure": f"{BASE_URL}/?erro=pagamento",
-            "pending": f"{BASE_URL}/aguardando",
-        },
+            "pending": f"{BACKEND_URL}/aguardando",
+            },
         "auto_return": "approved",
-        "notification_url": f"{BASE_URL}/webhook/mercadopago",
+        "notification_url": f"{BACKEND_URL}/webhook/mercadopago",
         "statement_descriptor": "CANCELARMULTA",
         "expires": False,
     }
@@ -401,8 +403,8 @@ def enviar_recurso_email(destinatario_email, destinatario_nome, auto, placa, doc
   </div>
   <div style="padding: 16px 32px; background: #F9F9F8; text-align: center;
        border: 1px solid #E2E0D8; border-top: none; font-size: 12px; color: #9B9A94;">
-    CancelarMulta.com.br · Não somos escritório de advocacia · Não garantimos o resultado do recurso
-  </div>
+        CancelarMulta.com.br · Não garantimos o resultado do recurso
+        </div>
 </div>
 """
 
