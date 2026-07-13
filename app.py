@@ -14,7 +14,6 @@ import hashlib
 import logging
 import time
 from datetime import datetime
-
 import mercadopago
 import sib_api_v3_sdk
 from sib_api_v3_sdk.rest import ApiException
@@ -74,7 +73,7 @@ BACKEND_URL = os.environ.get("BACKEND_URL", "https://web-production-1925e.up.rai
 
 PRECOS = {
     "bafometro": 99.90,
-    "default": 49.00,
+    "default": 29.90,
 }
 
 def preco_para(infracao: str) -> float:
