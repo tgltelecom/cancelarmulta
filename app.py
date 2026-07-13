@@ -443,6 +443,15 @@ TEMPLATE_OBRIGADO = """
     a { display: inline-block; background: #0F1A0F; color: #fff;
         padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: 600; }
   </style>
+<!-- Google Ads Conversion -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=AW-18294989174"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+gtag('config', 'AW-18294989174');
+gtag('event', 'conversion', {'send_to': 'AW-18294989174/zQqCCNPhnsocEPbC3ZNE', 'value': 49.0, 'currency': 'BRL'});
+</script>
 </head>
 <body>
   <div class="card">
