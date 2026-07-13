@@ -12,6 +12,7 @@ import json
 import hmac
 import hashlib
 import logging
+import time
 from datetime import datetime
 
 import mercadopago
@@ -23,6 +24,21 @@ from dotenv import load_dotenv
 from recurso import gerar_recurso
 
 load_dotenv()
+
+# ─────────────────────────────────────────────
+# Estatísticas de funil (reset ao reiniciar)
+# ─────────────────────────────────────────────
+STATS = {
+    'started_at': int(time.time()),
+    'leads': 0,
+    'mp_redirects': 0,
+    'approved': 0,
+    'docs_generated': 0,
+    'emails_sent': 0,
+    'obrigado': 0,
+    'aguardando': 0,
+}
+
 
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -93,6 +109,7 @@ def checkout():
             return jsonify({"erro": f"Campo obrigatório ausente: {campo}"}), 400
 
     log.info(f"Novo pedido: auto={dados['auto']} placa={dados['placa']} email={dados['email']}")
+    STATS['leads'] += 1
 
     preco = preco_para(dados["infracao"])
     label_tipo = "Bafômetro" if dados["infracao"] == "bafometro" else "Multa de Trânsito"
@@ -130,6 +147,7 @@ def checkout():
 
     init_point = result["response"]["init_point"]
     log.info(f"Preferência criada: {result['response']['id']} → {init_point}")
+    STATS['mp_redirects'] += 1
 
     return redirect(init_point)
 
@@ -329,6 +347,7 @@ def webhook_mp():
     if status != "approved":
         return jsonify({"ok": True}), 200
 
+    STATS['approved'] += 1
     dados = payment.get("metadata", {})
     if not dados or not dados.get("email"):
         log.error(f"Metadata vazia para pagamento {payment_id}")
@@ -337,6 +356,7 @@ def webhook_mp():
     try:
         docx_bytes = gerar_recurso(dados)
         log.info(f"Recurso gerado para auto={dados.get('auto')} ({len(docx_bytes)} bytes)")
+        STATS['docs_generated'] += 1
     except Exception as e:
         log.error(f"Erro ao gerar recurso: {e}", exc_info=True)
         return jsonify({"erro": "Erro ao gerar recurso"}), 500
@@ -350,6 +370,7 @@ def webhook_mp():
             docx_bytes=docx_bytes,
         )
         log.info(f"E-mail enviado para {dados['email']}")
+        STATS['emails_sent'] += 1
     except Exception as e:
         log.error(f"Erro ao enviar e-mail: {e}", exc_info=True)
 
@@ -498,6 +519,7 @@ def obrigado():
     status = request.args.get('status') or request.args.get('collection_status')
     preference_id = request.args.get('preference_id')
     log.info(f"[CONVERSAO] /obrigado: payment_id={payment_id} status={status} pref={preference_id}")
+    STATS['obrigado'] += 1
     return render_template_string(TEMPLATE_OBRIGADO)
 
 @app.route("/aguardando")
@@ -506,10 +528,16 @@ def aguardando():
     status = request.args.get('status') or request.args.get('collection_status')
     preference_id = request.args.get('preference_id')
     log.info(f"[AGUARDANDO] /aguardando: payment_id={payment_id} status={status} pref={preference_id}")
+    STATS['aguardando'] += 1
     return render_template_string(TEMPLATE_AGUARDANDO)
 
 # ─────────────────────────────────────────────
 # Health check
+# ─────────────────────────────────────────────
+@app.route("/stats")
+def stats_endpoint():
+    return jsonify({**STATS, 'uptime_seconds': int(time.time()) - STATS['started_at']})
+
 # ─────────────────────────────────────────────
 @app.route("/health")
 def health():
