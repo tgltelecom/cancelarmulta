@@ -494,10 +494,18 @@ TEMPLATE_AGUARDANDO = """
 
 @app.route("/obrigado")
 def obrigado():
+    payment_id = request.args.get('payment_id') or request.args.get('collection_id')
+    status = request.args.get('status') or request.args.get('collection_status')
+    preference_id = request.args.get('preference_id')
+    log.info(f"[CONVERSAO] /obrigado: payment_id={payment_id} status={status} pref={preference_id}")
     return render_template_string(TEMPLATE_OBRIGADO)
 
 @app.route("/aguardando")
 def aguardando():
+    payment_id = request.args.get('payment_id') or request.args.get('collection_id')
+    status = request.args.get('status') or request.args.get('collection_status')
+    preference_id = request.args.get('preference_id')
+    log.info(f"[AGUARDANDO] /aguardando: payment_id={payment_id} status={status} pref={preference_id}")
     return render_template_string(TEMPLATE_AGUARDANDO)
 
 # ─────────────────────────────────────────────
