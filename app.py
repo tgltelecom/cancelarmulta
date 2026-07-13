@@ -470,7 +470,7 @@ window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
 gtag('js', new Date());
 gtag('config', 'AW-18294989174');
-gtag('event', 'conversion', {'send_to': 'AW-18294989174/zQqCCNPhnsocEPbC3ZNE', 'value': 49.0, 'currency': 'BRL'});
+gtag('event', 'conversion', {'send_to': 'AW-18294989174/zQqCCNPhnsocEPbC3ZNE', 'value': 29.90, 'currency': 'BRL'});
 </script>
 </head>
 <body>
